@@ -57,3 +57,12 @@ for marker,label in [
  s=s.replace(marker,'    vitaLog("'+label+'");\n'+marker,1)
 s=s.replace('        m.run_frame();','        if(!f)vitaLog("First CPU frame");\n        m.run_frame();')
 m.write_text(s)
+# The Vita formatter consumed the file count as a string address after %zu.
+# Keep the console-only reports out of the Vita executable.
+s=m.read_text()
+for prefix,log in [('cdtv: %zu CD tracks','Disc audio indexed'),('CDTV release: %zu disc files','Disc files ready')]:
+ a=s.index('std::printf("'+prefix)
+ b=s.index(';',a)+1
+ s=s[:a]+'vitaLog("'+log+'");'+s[b:]
+s=s.replace('std::printf(', 'vitaConsole(')
+m.write_text('static inline int vitaConsole(const char*, ...){return 0;}\n'+s)

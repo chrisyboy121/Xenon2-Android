@@ -13,7 +13,7 @@
 #include <cstring>
 #include <string>
 #include <exception>
-#include <pthread.h>
+
 #include <sys/stat.h>
 extern "C" {
 unsigned int _newlib_heap_size_user=96*1024*1024;
@@ -23,7 +23,7 @@ int mobileMain(int,char**);
 static const char* logName="ux0:/data/XN2VITA01/boot.txt";
 void vitaLog(const char* stage){
  if(auto f=std::fopen(logName,"a")){
-  std::fprintf(f,"%llu %s\n",(unsigned long long)sceKernelGetProcessTimeWide(),stage);
+  std::fputs(stage,f);std::fputc(10,f);
   std::fclose(f);
  }
 }
@@ -125,7 +125,8 @@ bool androidFrame(const uint8_t* data,const int16_t* audio,int n){
  show(p);if(ticks==1)vitaLog("First frame submitted");return true;
 }
 static int runPlayer(){
- vitaLog("Worker started");
+ scePowerSetArmClockFrequency(444);
+ vitaLog("Player started");
  int id=sceKernelAllocMemBlock("X2Video",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,6*1024*1024,nullptr);
  void* ptr=nullptr;
  if(id<0||sceKernelGetMemBlockBase(id,&ptr)<0||!ptr){vitaLog("Display allocation failed");return 1;}
@@ -151,17 +152,8 @@ static int runPlayer(){
  return result;
 }
 
-static void* worker(void*){runPlayer();return nullptr;}
 int main(){
  mkdir("ux0:/data/XN2VITA01",0777);
  if(FILE* f=fopen(logName,"w")){fputs("Xenon 2 Vita 0.2\n",f);fclose(f);}
- pthread_attr_t attr;
- if(pthread_attr_init(&attr)!=0){vitaLog("Thread init failed");return 1;}
- if(pthread_attr_setstacksize(&attr,4*1024*1024)!=0){vitaLog("Thread stack failed");return 1;}
- pthread_t thread;
- int rc=pthread_create(&thread,&attr,worker,nullptr);
- pthread_attr_destroy(&attr);
- if(rc){vitaLog("Worker creation failed");return 1;}
- pthread_join(thread,nullptr);
- return 0;
+ return runPlayer();
 }
