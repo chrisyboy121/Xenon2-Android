@@ -6,7 +6,7 @@ b=s.index('        m.paula.output().clear();',a)
 s=s[:a]+'''        if(!androidFrame(video.front().data(),m.paula.output().data(),int(m.paula.output().size())))break;
 '''+s[b:]
 m.write_text(s)
-# Keep 44.1 kHz stereo and the original loop lengths while streaming compressed tracks.
+# Use preconverted 48 kHz stereo and original loop durations while streaming compressed tracks.
 p=Path('vendor/audio/stb_vorbis_impl.c')
 p.write_text(p.read_text().replace('#define STB_VORBIS_NO_STDIO',''))
 p=Path('runtime/cdtv/cdtv_disc.cpp')
@@ -138,3 +138,32 @@ p.write_text(s)
 # Avoid collecting PC histograms for the desktop profiler on each scanline.
 p=Path('runtime/machine.cpp')
 p.write_text(p.read_text().replace('        ++pc_samples[pc()];',''))
+
+# VPK music is already resampled offline, so the CD player can use direct reads.
+p=Path('runtime/cdtv/cd_player.cpp')
+p.write_text(p.read_text().replace('s->rate = kSampleRate;', 's->rate = t.path.ends_with(".ogg") ? 48000 : kSampleRate;'))
+# At 2x oversampling the 63-tap filter has the same duration as 127 taps at 4x.
+# Symmetry allows one multiply per pair of coefficients.
+p=Path('runtime/audio/paula.cpp')
+s=p.read_text().replace('kOversample = 4','kOversample = 2').replace('kFirTaps = 127','kFirTaps = 63')
+a=s.index('    size_t n = fir_.size(), p = hist_pos_;')
+b=s.index('    auto to_i16',a)
+s=s[:a]+'''    unsigned p=hist_pos_,q=p==0?kFirTaps-1:p-1;
+    for(int i=0;i<kFirTaps/2;++i){
+        sl+=fir_[i]*(hist_l_[p]+hist_l_[q]);
+        sr+=fir_[i]*(hist_r_[p]+hist_r_[q]);
+        if(++p==kFirTaps)p=0;
+        q=q==0?kFirTaps-1:q-1;
+    }
+    sl+=fir_[kFirTaps/2]*hist_l_[p];
+    sr+=fir_[kFirTaps/2]*hist_r_[p];
+''' +s[b:]
+p.write_text(s)
+# Fast mode has no per-access bus waits or trace output. Inline chip RAM fetches.
+p=Path('runtime/machine.cpp')
+s=p.read_text().replace('    bool timed = m->accurate() && !x2_fetch(a, 2);','''    if(!m->accurate() && (a&0xffffff)<0x200000 && !m->bus_log){
+        auto ptr=m->chip.data();
+        return (unsigned(ptr[a&m->chip_mask])<<8)|ptr[(a+1)&m->chip_mask];
+    }
+    bool timed = m->accurate() && !x2_fetch(a, 2);''')
+p.write_text(s)
