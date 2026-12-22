@@ -66,3 +66,75 @@ for prefix,log in [('cdtv: %zu CD tracks','Disc audio indexed'),('CDTV release: 
  s=s[:a]+'vitaLog("'+log+'");'+s[b:]
 s=s.replace('std::printf(', 'vitaConsole(')
 m.write_text('static inline int vitaConsole(const char*, ...){return 0;}\n'+s)
+
+# Decode eight low-resolution pixels at a time. Keep the original path for
+# high resolution, HAM, mid-line register writes and active sprite spans.
+p=Path('runtime/gfx/video.cpp')
+s=p.read_text()
+s=s.replace('    pf_.fill(0);','''    alignas(8) uint8_t lo[kHiresSpan/2+16]={};
+    static constexpr auto expand=[]{
+        std::array<uint64_t,256> table{};
+        for(unsigned i=0;i<256;i++)for(int j=0;j<8;j++)
+            table[i]|=uint64_t((i>>(7-j))&1)<<(8*j);
+        return table;
+    }();
+    if(hires)pf_.fill(0);''')
+s=s.replace('                for (int b = 0; b < 16; ++b) {','''                if(!hires){
+                    int pos=base/2;
+                    if(pos<kHiresSpan/2){
+                        uint64_t a,b;
+                        std::memcpy(&a,lo+pos,8);std::memcpy(&b,lo+pos+8,8);
+                        a|=expand[d>>8]<<p;b|=expand[d&255]<<p;
+                        std::memcpy(lo+pos,&a,8);std::memcpy(lo+pos+8,&b,8);
+                    }
+                    continue;
+                }
+                for (int b = 0; b < 16; ++b) {''')
+s=s.replace('int idx = pf_[size_t(2 * x + k)];','int idx = hires ? pf_[size_t(2 * x + k)] : lo[x];')
+s=s.replace('        bool pal_taken = !idx_out;', '''        while(ev<events_.size() && events_[ev].hpos*2<=kFbLeft)apply(events_[ev++]);
+        bool simple=!idx_out && !hires && !(s_.bplcon0&0x0800)
+          && (ev==events_.size() || events_[ev].hpos*2>=kFbLeft+kFbWidth);
+        int sx0=kFbWidth,sx1=0;
+        if(simple){
+            for(const Sprite& sp:s_.spr)if(sp.armed && (sp.data|sp.datb)){
+                int x=sp.hstart()+1-kFbLeft;
+                sx0=std::min(sx0,x);sx1=std::max(sx1,x+16);
+            }
+            uint32_t palette[64];
+            for(int i=0;i<32;++i)palette[i]=rgba_of(s_.color[i]);
+            if(s_.bplcon0&0x400){
+                int p1=s_.bplcon2&7,p2=(s_.bplcon2>>3)&7;
+                bool pri=p2<p1 || (p2==p1 && (s_.bplcon2&0x40));
+                uint32_t orig[16];std::memcpy(orig,palette,sizeof(orig));
+                for(int i=0;i<64;i++){
+                    int a=(i&1)|((i>>1)&2)|((i>>2)&4);
+                    int b=((i>>1)&1)|((i>>2)&2)|((i>>3)&4);
+                    palette[i]=orig[b && (!a || pri) ? b+8 : a];
+                }
+            }else if(planes>5){
+                for(int i=32;i<64;++i)palette[i]=rgba_of(half_bright(s_.color[i-32]));
+            }
+            const int x0=std::clamp((s_.diwstrt&255)-kFbLeft,0,kFbWidth);
+            const int x1=vwin?std::clamp(((s_.diwstop&255)|256)-kFbLeft,x0,kFbWidth):x0;
+            for(int x=0;x<x0;x++)std::memcpy(out+4*x,palette,4);
+            for(int x=x0;x<x1;x++)std::memcpy(out+4*x,palette+lo[x+kFbLeft],4);
+            for(int x=x1;x<kFbWidth;x++)std::memcpy(out+4*x,palette,4);
+            // Only the intervals containing sprites require priority tests.
+            sx0=std::max(sx0,x0);sx1=std::min(sx1,x1);
+        }else {sx0=0;sx1=kFbWidth;}
+        bool pal_taken = !idx_out;''')
+s=s.replace('for (int X = 0; X < kFbWidth; ++X)', 'for (int X = sx0; X < sx1; ++X)')
+s=s.replace('            uint16_t c[2];','''            if(!hires && !(s_.bplcon0&0xc00) && !idx_out){
+                bool spr=false;
+                for(const auto& sp:s_.spr)if(sp.armed && (sp.data|sp.datb) && unsigned(x-sp.hstart()-1)<16){spr=true;break;}
+                if(!spr){
+                    int i=vwin && x>=hstart && x<hstop ? lo[x] : 0;
+                    auto pixel=rgba_of(i>=32?half_bright(s_.color[i&31]):s_.color[i]);
+                    std::memcpy(out+4*X,&pixel,4);continue;
+                }
+            }
+            uint16_t c[2];''')
+p.write_text(s)
+# Avoid collecting PC histograms for the desktop profiler on each scanline.
+p=Path('runtime/machine.cpp')
+p.write_text(p.read_text().replace('        ++pc_samples[pc()];',''))
