@@ -36,5 +36,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Vita-core
-          path: core/Player.vpk
+          path: |
+            core/Player.vpk
+            core/player.elf
           if-no-files-found: error

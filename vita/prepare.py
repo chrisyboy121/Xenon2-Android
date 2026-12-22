@@ -42,3 +42,18 @@ public:
 };
 class CdTrackStream final''').replace('s->open = [copy]()','if(t.path.ends_with(".ogg"))s->open=[copy](){return std::make_unique<VitaTrack>(copy);};\n    else s->open = [copy]()')
 p.write_text(s)
+s=m.read_text().replace('extern int androidInput();','extern void vitaLog(const char*);\nextern int androidInput();')
+for marker,label in [
+ ('    x2::pack::set_audio_codec(', 'Engine entry'),
+ ('    x2::GameAssets assets;', 'Opening game files'),
+ ('    x2::Machine m((', 'Initialising machine'),
+ ('    const x2::BuildInfo& build = *assets.build;', 'Starting game CPU'),
+ ('    x2::Video video;', 'Initialising video'),
+ ('    m.paula.configure(opt.audio);', 'Initialising sound'),
+ ('        cdtv = std::make_unique<x2::cdtv::CdtvMusic>();', 'Opening soundtrack'),
+ ('                cdtv->set_disc(&cd_disc);', 'Soundtrack ready'),
+ ('    int lastMix=-1, turboPhase=0;', 'Entering game loop')]:
+ assert s.count(marker)>=1,marker
+ s=s.replace(marker,'    vitaLog("'+label+'");\n'+marker,1)
+s=s.replace('        m.run_frame();','        if(!f)vitaLog("First CPU frame");\n        m.run_frame();')
+m.write_text(s)

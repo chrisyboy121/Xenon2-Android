@@ -13,11 +13,20 @@
 #include <cstring>
 #include <string>
 #include <exception>
+#include <pthread.h>
+#include <sys/stat.h>
 extern "C" {
-unsigned int _newlib_heap_size_user=160*1024*1024;
-unsigned int sceUserMainThreadStackSize=8*1024*1024;
+unsigned int _newlib_heap_size_user=96*1024*1024;
+
 }
 int mobileMain(int,char**);
+static const char* logName="ux0:/data/XN2VITA01/boot.txt";
+void vitaLog(const char* stage){
+ if(auto f=std::fopen(logName,"a")){
+  std::fprintf(f,"%llu %s\n",(unsigned long long)sceKernelGetProcessTimeWide(),stage);
+  std::fclose(f);
+ }
+}
 static uint32_t* fb;
 static int page,port=-1,aim=-1,fps,count;
 static unsigned last;
@@ -81,6 +90,11 @@ int androidInput(){
  }while(true);
 }
 bool androidFrame(const uint8_t* data,const int16_t* audio,int n){
+ static unsigned ticks=0;
+ if(!ticks)vitaLog("First video and audio buffers");
+ if(++ticks==100)vitaLog("100 frames");
+ if(ticks==500)vitaLog("500 frames");
+ if(ticks==2000)vitaLog("2000 frames");
  static int16_t sound[2][1920] __attribute__((aligned(64)));
  static int filled=0,slot=0;
  if(port>=0){
@@ -88,7 +102,8 @@ bool androidFrame(const uint8_t* data,const int16_t* audio,int n){
    int k=std::min(n,1920-filled);
    memcpy(sound[slot]+filled,audio,2*k);audio+=k;n-=k;filled+=k;
    if(filled==1920){
-    if(sceAudioOutOutput(port,sound[slot])<0)port=-1;
+    if(ticks==1)vitaLog("Submitting audio");
+    if(sceAudioOutOutput(port,sound[slot])<0){vitaLog("Audio output failed");port=-1;}
     filled=0;slot^=1;
    }
   }
@@ -107,23 +122,46 @@ bool androidFrame(const uint8_t* data,const int16_t* audio,int n){
  }
  if(stats)digits(p,std::min(fps,99));
  if(turbo)box(p,12,12,24,5,0xffc9fa66);
- show(p);return true;
+ show(p);if(ticks==1)vitaLog("First frame submitted");return true;
 }
-int main(){
- scePowerSetArmClockFrequency(444);
+static int runPlayer(){
+ vitaLog("Worker started");
  int id=sceKernelAllocMemBlock("X2Video",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,6*1024*1024,nullptr);
  void* ptr=nullptr;
- if(id<0||sceKernelGetMemBlockBase(id,&ptr)<0)return 1;
+ if(id<0||sceKernelGetMemBlockBase(id,&ptr)<0||!ptr){vitaLog("Display allocation failed");return 1;}
  fb=(uint32_t*)ptr;memset(fb,0,6*1024*1024);resize();
+ box(fb,0,0,960,544,0xff211209);
+ box(fb,320,268,320,8,0xff605030);box(fb,320,268,80,8,0xffc9fa66);
+ show(fb);
+ vitaLog("Display initialised");
  sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
  sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT,SCE_TOUCH_SAMPLING_STATE_START);
- port=sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN,960,48000,SCE_AUDIO_OUT_MODE_STEREO);
- std::string args[]={"x2","--headless","--data-dir","app0:/data","--game","cdtv","--music","cdtv","--frames","0","--report-every","0","--persist-dir","ux0:/data/XN2VITA01"};
- char* argv[16]={};int n=0;
+ SceCtrlData c{};sceCtrlPeekBufferPositive(0,&c,1);
+ bool quiet=(c.buttons&SCE_CTRL_LTRIGGER)!=0;
+ if(!quiet)port=sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN,960,48000,SCE_AUDIO_OUT_MODE_STEREO);
+ vitaLog(quiet?"Silent test mode":(port>=0?"Audio port ready":"Audio unavailable"));
+ std::string args[]={"x2","--headless","--assets","app0:/data/assets-cdtv","--game","cdtv","--music",quiet?"amiga":"cdtv","--frames","0","--report-every","0","--persist-dir","ux0:/data/XN2VITA01","--cdtv",quiet?"":"app0:/data/cdtv"};
+ char* argv[18]={};int n=0;
  for(auto& a:args)argv[n++]=a.data();
  int result=99;
- try{result=mobileMain(n,argv);}catch(const std::exception&){result=98;}
+ try{result=mobileMain(n,argv);}catch(const std::exception& e){vitaLog(e.what());result=98;}catch(...){result=97;}
+ char error[64];snprintf(error,sizeof(error),"Engine returned %d",result);vitaLog(error);
  if(port>=0)sceAudioOutReleasePort(port);
  if(result){box(fb,0,0,960,544,0xff251222);digits(fb,result);show(fb);sceKernelDelayThread(5000000);}
  return result;
+}
+
+static void* worker(void*){runPlayer();return nullptr;}
+int main(){
+ mkdir("ux0:/data/XN2VITA01",0777);
+ if(FILE* f=fopen(logName,"w")){fputs("Xenon 2 Vita 0.2\n",f);fclose(f);}
+ pthread_attr_t attr;
+ if(pthread_attr_init(&attr)!=0){vitaLog("Thread init failed");return 1;}
+ if(pthread_attr_setstacksize(&attr,4*1024*1024)!=0){vitaLog("Thread stack failed");return 1;}
+ pthread_t thread;
+ int rc=pthread_create(&thread,&attr,worker,nullptr);
+ pthread_attr_destroy(&attr);
+ if(rc){vitaLog("Worker creation failed");return 1;}
+ pthread_join(thread,nullptr);
+ return 0;
 }
