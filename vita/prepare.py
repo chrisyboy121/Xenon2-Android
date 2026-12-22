@@ -167,3 +167,27 @@ s=p.read_text().replace('    bool timed = m->accurate() && !x2_fetch(a, 2);','''
     }
     bool timed = m->accurate() && !x2_fetch(a, 2);''')
 p.write_text(s)
+
+# The snapshot helper has narrow access to the emulator's internal registers.
+for header in ['machine.h','audio/paula.h','gfx/video.h','cdtv/cdtv_game.h','cdtv/cdtv_music.h','cdtv/cd_player.h']:
+ p=Path('runtime')/header
+ p.write_text('struct VitaSnapshot;\n'+p.read_text().replace('private:', 'private:\n    friend struct ::VitaSnapshot;'))
+p=Path('runtime/machine.cpp')
+p.write_text(p.read_text()+'''
+#include <cstddef>
+size_t vitaCpuBytes(void** out){
+ *out=&m68ki_cpu.dar[0];
+ return offsetof(m68ki_cpu_core,address_mask)-offsetof(m68ki_cpu_core,dar);
+}
+''')
+s=m.read_text().replace('extern void vitaLog(const char*);',Path(__file__).with_name('state.h').read_text()+'\nextern void vitaLog(const char*);')
+s=s.replace('        if(buttons<0)break;', '''        while(buttons>=0 && (buttons & (3<<24))){
+            int result=VitaSnapshot{}.run((buttons&(1<<25))!=0,m,video,cdtv_game,*cdtv,image_hash,turboPhase,last_ships);
+            if(result==2){f=m.frame;lastMix=-1;}
+            vitaResult(result);
+            buttons=androidInput();
+        }
+        if(buttons<0)break;''')
+s=s.replace('if(turboPhase>=3)buttons&=~16;', '''int half=3+3*((buttons>>26)&3);
+            if(turboPhase>=half)buttons&=~16;''').replace('(turboPhase+1)%6','(turboPhase+1)%(2*half)')
+m.write_text(s)

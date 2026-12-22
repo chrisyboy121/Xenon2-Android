@@ -31,7 +31,7 @@ jobs:
           # Leave room for the Vita module and import tables between ELF segments.
           # Apply the linker-only change separately to reuse compiled objects.
           echo 'SECTIONS { . = . + 16384; } INSERT AFTER .eh_frame;' > core/vita-gap.ld
-          sed 's/-Wl,-q,/-Wl,-T,vita-gap.ld,-q,/;s/APP_VER=00.03/APP_VER=00.04/' vita/build.sh > core/link-build.sh
+          sed 's/-Wl,-q,/-Wl,-T,vita-gap.ld,-q,/;s/APP_VER=00.03/APP_VER=00.05/' vita/build.sh > core/link-build.sh
           docker run --rm -v "$PWD:/work" -w /work/core vitasdk/vitasdk:2026.08 bash link-build.sh
       - uses: actions/cache/save@v4
         if: always()
