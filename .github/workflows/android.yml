@@ -1,0 +1,43 @@
+name: Build Magic V5 APK
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'Xenon2-V5-source.zip'
+      - '.github/workflows/android.yml'
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare Android toolchain
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - name: Compile native ARM64 engine
+        run: |
+          set -euo pipefail
+          unzip -q Xenon2-V5-source.zip -d src
+          cd src
+          bash build.sh android
+      - name: Package and verify test APK
+        working-directory: src
+        run: bash package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Xenon2-Magic-V5
+          path: |
+            src/Xenon2-V5.apk
+            src/SHA256.txt
+          if-no-files-found: error
+          retention-days: 7
