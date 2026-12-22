@@ -1,0 +1,30 @@
+name: Build Vita homebrew
+on:
+  push:
+    paths: ['vita/**','.github/workflows/vita.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  vita:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare core
+        run: |
+          unzip -q Xenon2-V5-source.zip -d core
+          cd core
+          mkdir -p obj/gen
+          gcc -O2 vendor/musashi/m68kmake.c -o obj/gen68
+          obj/gen68 obj/gen vendor/musashi/m68k_in.c
+          python3 ../vita/prepare.py
+      - name: Cross-compile ARMv7 and package
+        run: docker run --rm -v "$PWD:/work" -w /work/core vitasdk/vitasdk:2026.08 bash ../vita/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vita-core
+          path: core/Player.vpk
+          if-no-files-found: error
