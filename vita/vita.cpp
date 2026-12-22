@@ -1,6 +1,129 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <psp2/display.h>
+#include <psp2/ctrl.h>
+#include <psp2/touch.h>
+#include <psp2/audioout.h>
+#include <psp2/power.h>
+#include <psp2/kernel/sysmem.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
+#include <algorithm>
+#include <cstdio>
 #include <cstdint>
+#include <cstring>
+#include <string>
+#include <exception>
+extern "C" {
+unsigned int _newlib_heap_size_user=160*1024*1024;
+unsigned int sceUserMainThreadStackSize=8*1024*1024;
+}
 int mobileMain(int,char**);
-int androidInput(){return -1;}
-int androidTarget(){return -1;}
-bool androidFrame(const uint8_t*,const int16_t*,int){return false;}
-int main(int n,char** v){return mobileMain(n,v);}
+static uint32_t* fb;
+static int page,port=-1,aim=-1,fps,count;
+static unsigned last;
+static bool wide=false, turbo=true, stats=true, paused=false;
+static uint64_t epoch;
+static int width(){return wide?960:680;}
+static int left(){return (960-width())/2;}
+static int lut[960];
+static void resize(){
+ for(int x=0;x<width();++x)lut[x]=x*320/width();
+}
+static void show(uint32_t* p){
+ SceDisplayFrameBuf frame{};
+ frame.size=sizeof(frame);frame.base=p;frame.pitch=960;frame.width=960;frame.height=544;
+ frame.pixelformat=SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
+ sceDisplaySetFrameBuf(&frame,SCE_DISPLAY_SETBUF_NEXTFRAME);
+ page=(page+1)%3;
+}
+static void box(uint32_t* p,int x,int y,int w,int h,uint32_t col){
+ for(int j=0;j<h;++j)std::fill_n(p+(j+y)*960+x,w,col);
+}
+static void digits(uint32_t* p,int n){
+ static const unsigned glyph[]={0x7b6f,0x2492,0x73e7,0x73cf,0x5bc9,0x79cf,0x79ef,0x7249,0x7bef,0x7bcf,0x79a4,0x7be4,0x79cf};
+ box(p,846,8,106,30,0xff201303);
+ int seq[]={n/10%10,n%10,10,11,12};
+ for(int k=0;k<5;k++)for(int j=0;j<15;j++)if(glyph[seq[k]]&(1<<(14-j)))
+  box(p,854+k*18+(k>=2?6:0)+j%3*4,13+j/3*4,4,4,0xffc9fa66);
+}
+int androidTarget(){return aim;}
+int androidInput(){
+ do{
+  SceCtrlData c{};sceCtrlPeekBufferPositive(0,&c,1);
+  unsigned b=c.buttons,edge=b&~last;last=b;
+  if(edge&SCE_CTRL_START){
+   paused=!paused;aim=-1;epoch=0;
+   if(paused){
+    auto p=fb+page*960*544;
+    auto src=fb+((page+2)%3)*960*544;
+    for(int i=0;i<960*544;i++)p[i]=0xff000000|((src[i]>>1)&0x7f7f7f);
+    for(int x:{450,490})box(p,x,234,20,76,0xffc9fa66);
+    show(p);
+   }
+  }
+  if(paused){sceKernelDelayThread(16000);continue;}
+  if(edge&SCE_CTRL_SELECT){wide=!wide;resize();}
+  if(edge&SCE_CTRL_TRIANGLE)stats=!stats;
+  if(edge&SCE_CTRL_RTRIGGER)turbo=!turbo;
+  int keys=0;
+  if((b&SCE_CTRL_UP)||c.ly<80)keys|=1;
+  if((b&SCE_CTRL_DOWN)||c.ly>176)keys|=2;
+  if((b&SCE_CTRL_LEFT)||c.lx<80)keys|=4;
+  if((b&SCE_CTRL_RIGHT)||c.lx>176)keys|=8;
+  if(b&(SCE_CTRL_CROSS|SCE_CTRL_SQUARE))keys|=16;
+  if(b&(SCE_CTRL_CIRCLE|SCE_CTRL_LTRIGGER))keys|=32;
+  SceTouchData t{};aim=-1;
+  if(sceTouchPeek(SCE_TOUCH_PORT_FRONT,&t,1)>0 && t.reportNum){
+   int x=t.report[0].x/2-left(),y=t.report[0].y/2;
+   aim=std::clamp(x*320/width(),0,319)|(std::clamp(y*256/544,0,255)<<9);
+  }
+  return keys|64|(85<<7)|(100<<14)|(1<<22)|(turbo?0:1<<23);
+ }while(true);
+}
+bool androidFrame(const uint8_t* data,const int16_t* audio,int n){
+ static int16_t sound[2][1920] __attribute__((aligned(64)));
+ static int filled=0,slot=0;
+ if(port>=0){
+  while(n>0){
+   int k=std::min(n,1920-filled);
+   memcpy(sound[slot]+filled,audio,2*k);audio+=k;n-=k;filled+=k;
+   if(filled==1920){
+    if(sceAudioOutOutput(port,sound[slot])<0)port=-1;
+    filled=0;slot^=1;
+   }
+  }
+ }else sceKernelDelayThread(20000);
+ auto now=sceKernelGetProcessTimeWide();
+ if(!epoch){epoch=now;count=0;}
+ if(now-epoch>=1000000){fps=int(count*1000000ULL/(now-epoch));epoch=now;count=0;}
+ ++count;
+ auto p=fb+page*960*544;
+ int l=left(),w=width();
+ if(l){box(p,0,0,l,544,0xff000000);box(p,960-l,0,l,544,0xff000000);}
+ for(int y=0;y<544;y++){
+  auto src=reinterpret_cast<const uint32_t*>(data)+(y*256/544)*320;
+  auto row=p+960*y+l;
+  for(int x=0;x<w;++x)row[x]=src[lut[x]];
+ }
+ if(stats)digits(p,std::min(fps,99));
+ if(turbo)box(p,12,12,24,5,0xffc9fa66);
+ show(p);return true;
+}
+int main(){
+ scePowerSetArmClockFrequency(444);
+ int id=sceKernelAllocMemBlock("X2Video",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,6*1024*1024,nullptr);
+ void* ptr=nullptr;
+ if(id<0||sceKernelGetMemBlockBase(id,&ptr)<0)return 1;
+ fb=(uint32_t*)ptr;memset(fb,0,6*1024*1024);resize();
+ sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
+ sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT,SCE_TOUCH_SAMPLING_STATE_START);
+ port=sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN,960,48000,SCE_AUDIO_OUT_MODE_STEREO);
+ std::string args[]={"x2","--headless","--data-dir","app0:/data","--game","cdtv","--music","cdtv","--frames","0","--report-every","0","--persist-dir","ux0:/data/XN2VITA01"};
+ char* argv[16]={};int n=0;
+ for(auto& a:args)argv[n++]=a.data();
+ int result=99;
+ try{result=mobileMain(n,argv);}catch(const std::exception&){result=98;}
+ if(port>=0)sceAudioOutReleasePort(port);
+ if(result){box(fb,0,0,960,544,0xff251222);digits(fb,result);show(fb);sceKernelDelayThread(5000000);}
+ return result;
+}

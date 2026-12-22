@@ -21,8 +21,18 @@ jobs:
           gcc -O2 vendor/musashi/m68kmake.c -o obj/gen68
           obj/gen68 obj/gen vendor/musashi/m68k_in.c
           python3 ../vita/prepare.py
+      - uses: actions/cache/restore@v4
+        with:
+          path: core/cache
+          key: vita-obj-v1-${{ github.run_id }}
+          restore-keys: vita-obj-v1-
       - name: Cross-compile ARMv7 and package
         run: docker run --rm -v "$PWD:/work" -w /work/core vitasdk/vitasdk:2026.08 bash ../vita/build.sh
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: core/cache
+          key: vita-obj-v1-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
         with:
           name: Vita-core

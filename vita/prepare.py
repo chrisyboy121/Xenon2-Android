@@ -6,3 +6,39 @@ b=s.index('        m.paula.output().clear();',a)
 s=s[:a]+'''        if(!androidFrame(video.front().data(),m.paula.output().data(),int(m.paula.output().size())))break;
 '''+s[b:]
 m.write_text(s)
+# Keep 44.1 kHz stereo and the original loop lengths while streaming compressed tracks.
+p=Path('vendor/audio/stb_vorbis_impl.c')
+p.write_text(p.read_text().replace('#define STB_VORBIS_NO_STDIO',''))
+p=Path('runtime/cdtv/cdtv_disc.cpp')
+p.write_text(p.read_text().replace('size / 4 != t.frames','(file.ends_with(".ogg") ? size<64 : size / 4 != t.frames)'))
+p=Path('runtime/cdtv/cd_player.cpp')
+s=p.read_text().replace('#include <cmath>', '''#include <cmath>
+#define STB_VORBIS_HEADER_ONLY
+#define STB_VORBIS_NO_PUSHDATA_API
+#define STB_VORBIS_NO_INTEGER_CONVERSION
+#include "stb_vorbis.c"''')
+s=s.replace('class CdTrackStream final', '''class VitaTrack final : public audio::StreamSource {
+    stb_vorbis* decoder;
+    int64_t start=0, end=0;
+    float cache[4096*2];
+public:
+    explicit VitaTrack(const TrackSource& t) : decoder(stb_vorbis_open_filename(t.path.c_str(),nullptr,nullptr)) {}
+    ~VitaTrack(){ if(decoder)stb_vorbis_close(decoder); }
+    void read(int64_t first,size_t n,float* out) override {
+        std::fill_n(out,n*2,0.f);
+        while(n && first<0){++first;--n;out+=2;}
+        while(n && decoder){
+            if(first<start || first>=end){
+                if(first!=end && !stb_vorbis_seek(decoder,unsigned(first)))return;
+                start=first;
+                end=start+stb_vorbis_get_samples_float_interleaved(decoder,2,cache,8192);
+                if(end==start)return;
+            }
+            size_t k=std::min(n,size_t(end-first));
+            for(size_t j=0;j<k*2;++j)*out++=cache[(first-start)*2+j]*32768.f;
+            n-=k;first+=k;
+        }
+    }
+};
+class CdTrackStream final''').replace('s->open = [copy]()','if(t.path.ends_with(".ogg"))s->open=[copy](){return std::make_unique<VitaTrack>(copy);};\n    else s->open = [copy]()')
+p.write_text(s)
